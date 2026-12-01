@@ -32,6 +32,8 @@ const JOB_TITLE_PATTERN = /\b(?:engineer|technician|coordinator|director|supervi
 const ANNOUNCEMENT_PATTERN = /\b(?:announc(?:e|ed|ement)|press\s+release|news|editorial|haber(?:ler)?|notice\s+of\s+proposed|rulemaking|authority|ntsb|mca\s+highlights|releases?\s+(?:a|the)\s+report|duyuru|basin\s+bulteni|teblig|yonetmelik)\b/i;
 const USER_NARRATIVE_PATTERN = /\b(?:i\s+(?:(?:ve|m)\s+)?(?:use|used|using|am\s+using|prefer|recommend|hate|love)|we\s+(?:ve\s+)?(?:use|used|using|are\s+using|prefer|recommend)|my\s+experience|our\s+experience|kullaniyorum|kullandim|kullandik|kullaniyoruz|deneyimim|deneyimimiz|tecrubem|tecrubemiz|oner(?:irim|iyorum)|memnunum|nefret\s+ettim)\b/i;
 const AMBIGUOUS_SHORT_TERMS = new Set(["amos", "pms"]);
+const MARITIME_PRODUCT_PATTERN = /\b(?:ns5|ns enterprise|shipmanager|sertica|bassnet|tm master)\b/g;
+const MARITIME_USER_WORKFLOW = /\b(?:we (?:add|record|log|track)\s.{1,80}\b(?:jobs?|work orders?|maintenance)|my (?:current )?(?:company|ship|fleet) uses)\b/i;
 const CONTEXT_TERMS = new Set(["gemi", "bakim", "yazilim", "ship", "maritime", "maintenance", "vessel"]);
 const MARITIME_CANDIDATE_TERMS = ["gemi", "ship", "shipboard", "vessel", "marine", "maritime", "engine", "deck"];
 const MAINTENANCE_WORKFLOW_TERMS = [
@@ -174,14 +176,21 @@ export function classifyDiscoveryCandidate(input: RelevanceInput & { domainTags:
 
 export function assessEvidenceRelevance(input: RelevanceInput): RelevanceAssessment {
   const strict = assessRelevance(input);
-  if (!strict.accepted) return strict;
   const candidate = normalizeForRelevance(`${input.title} ${input.text}`);
   const extractedText = normalizeForRelevance(input.text);
-  if (ANNOUNCEMENT_PATTERN.test(candidate) || !USER_NARRATIVE_PATTERN.test(extractedText)) {
+  const maritime = isMaritimeMaintenanceResearch(input);
+  const requested = normalizeForRelevance([input.query, ...(input.variants ?? [])].join(" "));
+  const requestedProduct = maritime && strict.reason === "insufficient_term_overlap"
+    && [...extractedText.matchAll(MARITIME_PRODUCT_PATTERN)].some(([name]) => ` ${requested} `.includes(` ${name} `))
+    && terms(candidate).some((term) => MARITIME_CANDIDATE_TERMS.includes(term));
+  if (!strict.accepted && !requestedProduct) return strict;
+  const hasDirectNarrative = USER_NARRATIVE_PATTERN.test(extractedText)
+    || (maritime && MARITIME_USER_WORKFLOW.test(extractedText));
+  if (ANNOUNCEMENT_PATTERN.test(candidate) || !hasDirectNarrative) {
     return { ...strict, accepted: false, reason: "non_user_narrative" };
   }
-  if (isMaritimeMaintenanceResearch(input) && !hasDirectMaritimeMaintenanceWorkflow(candidate)) {
+  if (maritime && !hasDirectMaritimeMaintenanceWorkflow(candidate)) {
     return { ...strict, accepted: false, reason: "insufficient_term_overlap" };
   }
-  return strict;
+  return strict.accepted ? strict : { ...strict, accepted: true, reason: "relevant" };
 }

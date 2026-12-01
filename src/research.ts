@@ -103,7 +103,7 @@ export interface ForumResearchDependencies {
 
 const MINIMUM_DISTINCT_SOURCES = 3;
 const DEPTH_LIMIT: Record<ResearchDepth, number> = { quick: 3, standard: 6, deep: 12 };
-const DISCOVERY_REQUEST_BUDGET: Record<ResearchDepth, number> = { quick: 6, standard: 18, deep: 40 };
+const DISCOVERY_REQUEST_BUDGET: Record<ResearchDepth, number> = { quick: 6, standard: 18, deep: 48 };
 const DISCOVERY_CACHE_TTL_MS = 6 * 60 * 60 * 1_000;
 
 function hasSufficientEvidence(threads: DiscoveredThread[]): boolean {
@@ -206,7 +206,14 @@ export class ForumResearchService {
     }
   }
 
-  async search({ query, locale = "auto", sources, queryVariants: rawVariants, depth = "standard" }: SearchInput): Promise<SearchResult> {
+  async search(input: SearchInput): Promise<SearchResult> {
+    return this.searchWithBatches(input, []);
+  }
+
+  private async searchWithBatches(
+    { query, locale = "auto", sources, queryVariants: rawVariants, depth = "standard" }: SearchInput,
+    discoveryBatches: DiscoveryBatch[],
+  ): Promise<SearchResult> {
     const queryVariants = normalizeVariants(rawVariants?.length ? rawVariants : suggestedVariants(query));
     const discoveryBudget = DISCOVERY_REQUEST_BUDGET[depth];
     const initialLocales = selectInitialLocales(query, locale);
@@ -228,6 +235,7 @@ export class ForumResearchService {
       const outcomes = await Promise.all(initialLocales.map((selectedLocale) =>
         this.safeDiscover(query, sourcesForLocales([selectedLocale], sources), queryVariants, Math.ceil(discoveryBudget / initialLocales.length))
       ));
+      discoveryBatches.push(...outcomes);
       const threads = deduplicate(outcomes.flatMap((outcome) => outcome.threads));
       const relatedLeads = deduplicateRelatedLeads(outcomes.flatMap((outcome) => outcome.relatedLeads ?? []));
       const warnings = outcomes.flatMap((outcome) => outcome.warnings);
@@ -254,7 +262,7 @@ export class ForumResearchService {
     let expandedToBoth = false;
     let threads = initialThreads;
     let relatedLeads = initial.relatedLeads ?? [];
-    const discoveryBatches = [initial];
+    discoveryBatches.push(initial);
     const warnings: string[] = [...initial.warnings];
 
     if (locale === "auto" && !hasSufficientEvidence(initialThreads)) {
@@ -334,12 +342,15 @@ export class ForumResearchService {
     const maritimePms = /\b(?:gemi|ship|maritime|vessel)\b/i.test(requestedQueries.join(" "))
       && /\b(?:bakım|bakim|maintenance|planned|pms)\b/i.test(requestedQueries.join(" "));
     const hasThreeQuerySearchSources = perQuery.every((item) => item.querySearchSuccessfulSources.length >= MINIMUM_DISTINCT_SOURCES);
+    const hasRequestedLanguages = perQuery.every((item) => locales.every((locale) =>
+      item.querySearchSuccessfulSources.some((id) => catalog.some((source) => source.id === id && source.locale === locale)),
+    ));
     const hasMaritimeQuerySearchSource = !maritimePms || perQuery.every((item) => item.querySearchSuccessfulSources
       .some((sourceId) => {
         const source = catalog.find((candidate) => candidate.id === sourceId);
         return source?.searchCapability === "query_search" && source.domainTags.includes("maritime");
       }));
-    const completeForNoRelevantEvidence = hasThreeQuerySearchSources && hasMaritimeQuerySearchSource;
+    const completeForNoRelevantEvidence = hasThreeQuerySearchSources && hasRequestedLanguages && hasMaritimeQuerySearchSource;
     return {
       attemptedSources: [...new Set(outcomes.map((outcome) => outcome.sourceId))],
       successfulSources: outcomes.length
@@ -430,11 +441,13 @@ export class ForumResearchService {
   }
 
   async research({ depth = "standard", ...input }: ResearchInput): Promise<ResearchResult> {
-    const search = await this.search({ ...input, depth });
+    const discoveryBatches: DiscoveryBatch[] = [];
+    const search = await this.searchWithBatches({ ...input, depth }, discoveryBatches);
     const evidence: ThreadEvidence[] = [];
     const warnings = [...search.warnings];
     const issues = [...search.issues];
-    const coverage: Coverage = { ...search.coverage, irrelevantResultsRejected: search.coverage.irrelevantResultsRejected };
+    let readRejections = 0;
+    let incompleteRead = false;
     const evidenceVariants = search.query_variants;
     let relatedLeads = [...search.related_leads];
     const attemptedUrls = new Set<string>();
@@ -455,15 +468,19 @@ export class ForumResearchService {
               query: input.query,
               variants: evidenceVariants,
             });
+            if (direct.threadCoverage?.truncated || direct.threadCoverage?.warnings.length) {
+              incompleteRead = true;
+              warnings.push(`Limited direct thread read: ${thread.url}. ${direct.threadCoverage.warnings.join(" ")}`.trim());
+            }
             const relevance = assessEvidenceRelevance({
               query: input.query,
               variants: evidenceVariants,
               title: direct.title,
               text: direct.excerpt,
             });
-            if (relevance.accepted) evidence.push(direct);
+            if (direct.messages !== undefined ? direct.messages.length > 0 : relevance.accepted) evidence.push(direct);
             else {
-              coverage.irrelevantResultsRejected += 1;
+              readRejections += 1;
               issues.push({
                 stage: "relevance",
                 code: "irrelevant_result",
@@ -473,6 +490,7 @@ export class ForumResearchService {
               });
             }
           } catch (error) {
+            incompleteRead = true;
             warnings.push(`Skipped ${thread.url}: ${error instanceof Error ? error.message : "unreadable source"}`);
             issues.push({ stage: "reading", code: "read_failed", message: "Direct thread read failed.", sourceId: thread.sourceId, url: thread.url });
           }
@@ -485,7 +503,9 @@ export class ForumResearchService {
         const fallback = secondaryLocale(locales);
         const fallbackSources = fallback ? sourcesForLocales([fallback], input.sources) : [];
         if (fallback && fallbackSources.length) {
-          const fallbackResult = await this.safeDiscover(input.query, fallbackSources, normalizeVariants(input.queryVariants), Math.floor(DISCOVERY_REQUEST_BUDGET[depth] / 2));
+          const fallbackResult = await this.safeDiscover(input.query, fallbackSources, evidenceVariants, Math.floor(DISCOVERY_REQUEST_BUDGET[depth] / 2));
+          discoveryBatches.push(fallbackResult);
+          issues.push(...this.issuesFor([fallbackResult]));
           warnings.push(...fallbackResult.warnings);
           threads = deduplicate([...threads, ...fallbackResult.threads]);
           relatedLeads = deduplicateRelatedLeads([...relatedLeads, ...(fallbackResult.relatedLeads ?? [])]);
@@ -497,6 +517,11 @@ export class ForumResearchService {
       }
     }
 
+    const unreadCandidates = threads.filter((thread) => !attemptedUrls.has(thread.url)).length;
+    if (unreadCandidates) warnings.push(`${unreadCandidates} eligible candidate(s) were not directly read within this research run.`);
+    const coverage = this.coverageFor(input.query, evidenceVariants, locales, input.sources, threads, discoveryBatches);
+    coverage.irrelevantResultsRejected += readRejections;
+    coverage.completeForNoRelevantEvidence &&= !incompleteRead && unreadCandidates === 0;
     const sourceCount = new Set(evidence.map((item) => item.sourceId)).size;
     const summary = `${evidence.length} directly read thread${evidence.length === 1 ? "" : "s"} from ${sourceCount} source${sourceCount === 1 ? "" : "s"}.`;
     if (!evidence.length) warnings.push("No direct thread evidence could be read; do not treat discovery snippets as findings.");
@@ -514,9 +539,12 @@ export class ForumResearchService {
         ? "Relevant evidence exists, but fewer than three independent sources were read."
         : status === "no_relevant_evidence"
           ? "At least three sources were searched, but no directly read relevant evidence was found."
-          : this.coverageGapWarning(coverage);
+          : incompleteRead || unreadCandidates
+            ? "Some eligible forum threads were not fully read. No firm conclusion can be drawn."
+            : this.coverageGapWarning(coverage);
     return {
       ...search,
+      coverage_complete_for_no_relevant_evidence: coverage.completeForNoRelevantEvidence,
       locales,
       expandedToBoth,
       threads,

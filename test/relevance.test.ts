@@ -236,3 +236,12 @@ test("direct maritime evidence independently requires a maintenance workflow", (
   assert.equal(result.accepted, false);
   assert.equal(result.reason, "insufficient_term_overlap");
 });
+test("accepts direct PMS workflow and named NS5 feedback in short independent replies", () => {
+  const focus = { query: "gemi bakım yazılımı", variants: ["NS5 ship maintenance", "planned maintenance system PMS"],
+    title: "Generating and maintaining shipboard work lists" };
+  for (const text of [
+    "We add all jobs to the computer based Planned Maintenance System. It works as a handover to the next crew.",
+    "My current company uses NS5 for both deck and engine and I've found it pretty helpful for creating paper trails.",
+  ]) assert.equal(assessEvidenceRelevance({ ...focus, text }).accepted, true, text);
+  assert.equal(assessEvidenceRelevance({ ...focus, text: "NS5 is available now. Contact us for a demo." }).accepted, false);
+});

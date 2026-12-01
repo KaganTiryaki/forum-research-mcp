@@ -322,3 +322,20 @@ test("Discourse preserves late post attribution and reports blocked pagination",
   assert.match(result.threadCoverage?.warnings.join(" ") ?? "", /429/);
   assert.equal(urls.length, 3);
 });
+
+test("Discourse extracts a late first-hand account without attributing quoted text to the reply", async () => {
+  const quote = "I use NS5 ship maintenance software for work orders.";
+  const fetcher = (async (input: URL | string) => {
+    const page = new URL(String(input)).searchParams.get("page");
+    const posts = page
+      ? [{ post_number: 2, username: "operator", cooked: `<p>${"Background details. ".repeat(45)} ${quote}</p>` }]
+      : [{ post_number: 1, username: "reader", cooked: `<aside class="quote"><blockquote>${quote}</blockquote></aside><p>Thanks!</p>` }];
+    return Response.json({ title: "Ship maintenance software", posts_count: 2, post_stream: { posts } });
+  }) as typeof fetch;
+  const result = await readThread({ sourceId: "gcaptain", url: "https://forum.gcaptain.com/t/work-lists/63622" },
+    fetcher, noWaitLimiter(), undefined, { query: "NS5 ship maintenance software", variants: [] });
+
+  assert.deepEqual(result.messages?.map(({ author }) => author), ["operator"]);
+  assert.ok(result.messages?.[0]?.excerpt.includes(quote));
+  assert.equal(result.threadCoverage?.readPosts, 2);
+});

@@ -33,6 +33,8 @@ function textFromCooked(input: string): string {
   return decodeHtml(input
     .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, " ")
     .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, " ")
+    .replace(/<aside\b[^>]*\bclass=["'][^"']*\bquote\b[^"']*["'][^>]*>[\s\S]*?<\/aside>/gi, " ")
+    .replace(/<blockquote\b[^>]*>[\s\S]*?<\/blockquote>/gi, " ")
     .replace(/<[^>]+>/g, " ")
     .replace(/\s+/g, " ")
     .trim());

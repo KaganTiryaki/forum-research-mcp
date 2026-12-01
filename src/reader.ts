@@ -1,6 +1,6 @@
 import { lookup } from "node:dns/promises";
 import { assessEvidenceRelevance } from "./relevance.js";
-import { getSource } from "./catalog.js";
+import { getSource, type Source } from "./catalog.js";
 import { readTextWithLimit } from "./http-body.js";
 import { defaultRateLimiter, type SourceRateLimiter } from "./rate-limit.js";
 import { discourseExcerpt, discourseTopicJsonUrl, parseDiscourseTopic, type ReadFocus } from "./discourse.js";
@@ -174,18 +174,10 @@ function validateTarget(target: URL, domains: string[]): URL {
   return target;
 }
 
-export async function readThread(
-  input: ThreadReadInput,
-  fetcher: typeof fetch = fetch,
-  rateLimiter: SourceRateLimiter = defaultRateLimiter,
-  resolver: HostResolver | undefined = fetcher === fetch ? resolveHost : undefined,
-  focus?: ReadFocus,
-  paginate = true,
-): Promise<ThreadEvidence> {
-  const source = getSource(input.sourceId);
-  if (!source?.enabled) throw new Error("Source is not enabled for read-only research");
-
-  const evidenceTarget = validateTarget(new URL(input.url), source.domains);
+async function readPage(
+  evidenceTarget: URL, source: Source, fetcher: typeof fetch,
+  rateLimiter: SourceRateLimiter, resolver?: HostResolver,
+) {
   let target = source.contentAdapter === "discourse_json"
     ? validateTarget(discourseTopicJsonUrl(evidenceTarget), source.domains)
     : evidenceTarget;
@@ -195,7 +187,7 @@ export async function readThread(
     await rateLimiter.acquire(source.id, source.rateLimitMs);
     response = await fetcher(target, {
       headers: {
-        Accept: "text/html,application/xhtml+xml",
+        Accept: source.contentAdapter === "discourse_json" ? "application/json" : "text/html,application/xhtml+xml",
         "User-Agent": "ForumResearchMCP/0.1 (read-only research)",
       },
       signal: AbortSignal.timeout(10_000),
@@ -230,40 +222,71 @@ export async function readThread(
     throw new Error("Thread page is too large for the evidence size limit");
   }
 
-  const html = await readTextWithLimit(response, MAX_HTML_BYTES);
+  return { body: await readTextWithLimit(response, MAX_HTML_BYTES), response, target };
+}
+
+function focusedExcerpt(text: string, title: string, focus: ReadFocus): string | undefined {
+  const limit = 600;
+  // Overlap windows so that a relevant sentence can cross an excerpt boundary.
+  for (let start = 0; start < text.length; start += 450) {
+    const excerpt = text.slice(start, start + limit).trim();
+    if (assessEvidenceRelevance({ ...focus, title, text: excerpt }).accepted) return excerpt;
+    if (start + limit >= text.length) break;
+  }
+}
+
+export async function readThread(
+  input: ThreadReadInput,
+  fetcher: typeof fetch = fetch,
+  rateLimiter: SourceRateLimiter = defaultRateLimiter,
+  resolver: HostResolver | undefined = fetcher === fetch ? resolveHost : undefined,
+  focus?: ReadFocus,
+): Promise<ThreadEvidence> {
+  const source = getSource(input.sourceId);
+  if (!source?.enabled) throw new Error("Source is not enabled for read-only research");
+  const evidenceTarget = validateTarget(new URL(input.url), source.domains);
+  const { body: html, response, target } = await readPage(evidenceTarget, source, fetcher, rateLimiter, resolver);
   if (source.contentAdapter === "discourse_json") {
     const topic = parseDiscourseTopic(html);
-    const messages: NonNullable<ThreadEvidence["messages"]> = topic.posts.map(post => ({
-      author: post.username, publishedAt: post.createdAt,
-      url: post.postNumber ? `${evidenceTarget.origin}${evidenceTarget.pathname.replace(/\/$/, "")}/${post.postNumber}` : evidenceTarget.toString(),
-      excerpt: post.text.slice(0, 600),
-    }));
     const warnings: string[] = [];
-    let readPosts = topic.posts.length;
-    if (paginate && !evidenceTarget.searchParams.has("page") && topic.totalPosts && topic.totalPosts > readPosts) {
-      for (let page = 2; page <= 3 && readPosts < topic.totalPosts; page++) {
+    const posts = [...topic.posts];
+    const seen = new Set(posts.map(post => post.postNumber).filter(number => number !== undefined));
+    if (!evidenceTarget.searchParams.has("page") && topic.totalPosts && topic.totalPosts > posts.length) {
+      for (let page = 2; page <= 3 && posts.length < topic.totalPosts; page++) {
         const next = new URL(evidenceTarget);
         next.searchParams.set("page", String(page));
         try {
-          const batch = await readThread({ ...input, url: next.toString() }, fetcher, rateLimiter, resolver, undefined, false);
-          const fresh = (batch.messages ?? []).filter(message => !messages.some(existing => existing.url === message.url));
+          const batch = parseDiscourseTopic((await readPage(next, source, fetcher, rateLimiter, resolver)).body);
+          const fresh = batch.posts.filter(post => {
+            if (post.postNumber === undefined || seen.has(post.postNumber)) return false;
+            seen.add(post.postNumber);
+            return true;
+          });
           if (!fresh.length) break;
-          messages.push(...fresh);
-          readPosts += fresh.length;
+          posts.push(...fresh);
         } catch (error) {
           warnings.push(error instanceof Error ? error.message : "Additional page failed");
           break;
         }
       }
     }
+    const readPosts = posts.length;
     if (topic.totalPosts !== undefined && readPosts > topic.totalPosts) warnings.push("Source post count is inconsistent with returned messages");
-    const selected = focus ? messages.filter(message => assessEvidenceRelevance({ ...focus, title: topic.title, text: message.excerpt }).accepted) : messages;
+    const selected = posts.flatMap(post => {
+      const excerpt = focus ? focusedExcerpt(post.text, topic.title, focus) : post.text.slice(0, 600);
+      if (!excerpt) return [];
+      return [{
+        author: post.username, publishedAt: post.createdAt,
+        url: post.postNumber ? `${evidenceTarget.origin}${evidenceTarget.pathname.replace(/\/$/, "")}/${post.postNumber}` : evidenceTarget.toString(),
+        excerpt,
+      }];
+    });
     return {
       sourceId: source.id,
       sourceName: source.displayName,
       url: evidenceTarget.toString(),
       title: topic.title,
-      excerpt: selected.length ? selected.slice(0, 8).map(message => message.excerpt.slice(0, 150)).join(" ").slice(0, 1200) : discourseExcerpt(topic, focus),
+      excerpt: selected[0] && focus ? selected[0].excerpt : discourseExcerpt(topic, focus),
       publishedAt: topic.publishedAt,
       messages: selected.slice(0, 40),
       threadCoverage: { totalPosts: topic.totalPosts, readPosts, truncated: (topic.totalPosts ?? readPosts) > readPosts || selected.length > 40, warnings },

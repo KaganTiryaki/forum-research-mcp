@@ -434,6 +434,25 @@ test("research returns no_relevant_evidence only after every non-maritime query 
   assert.deepEqual(result.coverage.queriesUsed, queries);
 });
 
+test("research cannot conclude there is no evidence after a candidate read fails", async () => {
+  const { ForumResearchService } = await import("../src/research.js");
+  const query = "editor integration";
+  const service = new ForumResearchService({
+    discover: async () => ({
+      threads: [{ sourceId: "stack-overflow", sourceName: "SO", url: "https://stackoverflow.com/questions/1/editor", title: "Editor integration", snippet: "" }],
+      warnings: [],
+      sourceOutcomes: ["stack-overflow", "super-user", "server-fault"].map((sourceId, index) => ({
+        query, sourceId, status: "success" as const, discoveredCount: index === 0 ? 1 : 0,
+        strategy: "direct_search" as const, attemptOrdinal: index + 1,
+      })),
+    }),
+    read: async () => { throw new Error("HTTP 403"); },
+  });
+  const result = await service.research({ query, locale: "en" });
+  assert.equal(result.status, "coverage_limited");
+  assert.equal(result.coverage_complete_for_no_relevant_evidence, false);
+});
+
 test("auto search survives a failed initial locale by returning fallback-locale results", async () => {
   const { ForumResearchService } = await import("../src/research.js");
   const service = new ForumResearchService({

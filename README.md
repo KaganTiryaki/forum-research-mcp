@@ -115,7 +115,7 @@ Discovers threads and reads their public pages to return a source-linked evidenc
 }
 ```
 
-`depth` may be `quick`, `standard`, or `deep`, with discovery budgets of 6, 18, and 40 requests respectively. `locale` may be `auto`, `tr`, `en`, or `both`. Explicit Turkish or English research never switches language; only `auto` can expand. `query_variants` accepts at most 12 deduplicated variations. Maritime maintenance queries receive a bounded default set when none is supplied, including product names plus fleet/vessel-management, vessel-to-shore reporting, and noon-reporting terminology.
+`depth` may be `quick`, `standard`, or `deep`, with discovery budgets of 6, 18, and 48 requests respectively. `locale` may be `auto`, `tr`, `en`, or `both`. Explicit Turkish or English research never switches language; only `auto` can expand. `query_variants` accepts at most 12 deduplicated variations. The deep budget accommodates a first search attempt per variant in each language alongside the catalog's bounded index scans. Maritime maintenance queries receive a bounded default set when none is supplied, including product names plus fleet/vessel-management, vessel-to-shore reporting, and noon-reporting terminology.
 
 Every research result includes a `status`: `ok` needs relevant direct evidence from at least three sources, `partial` has one or two, and `coverage_limited` means the requested query/variant coverage is incomplete. `no_relevant_evidence` is returned only when every requested query and variant completed successfully on three distinct query-search sources. For maritime maintenance research, every query also needs a successful maritime query-search source; otherwise the result stays `coverage_limited`.
 
@@ -123,7 +123,9 @@ Every research result includes a `status`: `ok` needs relevant direct evidence f
 
 ### `thread_read`
 
-Discourse threads include `messages` with author, message date, URL, and a short excerpt. The reader makes at most three page requests and returns at most 40 messages. `threadCoverage` reports read counts, truncation, and additional-page failures. These are directly read posts; when called through research, messages also pass the topical user-narrative filter.
+Discourse threads include `messages` with author, message date, URL, and a short excerpt. The reader makes at most three page requests and returns at most 40 messages. `threadCoverage` reports read counts, truncation, and additional-page failures. Research checks each message separately, including relevant passages later in long posts. Quoted replies are removed before attributing a passage to the author. Use the message records for citations.
+
+A research result can report `no_relevant_evidence` only when each query has successful searches in every reported language and the candidate reads completed. Failed, truncated, or skipped candidate reads leave negative-evidence coverage incomplete.
 
 Reads one public thread from an enabled source after validating its source ID, protocol, hostname, path, redirects, response type, and size.
 
