@@ -42,15 +42,17 @@ npm run build
 
 Restart the MCP host after rebuilding. Run `node bin/serve.mjs --check` to confirm the installed version and that the compiled server is current.
 
-### Codex `/forum` shortcut
+### Codex `$forum` skill
 
-This repository also includes the instructions used by the local Codex skill at `C:\Users\<user>\.codex\skills\forum\SKILL.md`. After installing the skill and restarting Codex, invoke it with:
+Copy [the forum skill](codex-skill/forum/SKILL.md) to `~/.codex/skills/forum/SKILL.md` and restart Codex. Invoke it with:
 
 ```text
-/forum gemi bakım yazılımları hakkında kullanıcı deneyimlerini araştır
+$forum gemi bakım yazılımları hakkında kullanıcı deneyimlerini araştır
 ```
 
-The shortcut passes the text after `/forum` to `forum_research`. It defaults to automatic language routing and standard depth; ask for `Türkçe`, `İngilizce`, `iki dil`, or `derin tarama` when you want to constrain the search. The shortcut is only a prompt-layer convenience; the MCP server remains usable from any compatible MCP host through the four tools below.
+The skill starts with `forum_research`. It defaults to automatic language routing and standard depth, with deep research for broad questions. You can request a specific language, both languages, or a specific depth.
+
+If an important part of the request lacks evidence, Codex checks its available tools and asks once before using broader web discovery. It can offer this on partial results too. After approval, search results are only candidates. Codex verifies threads in the enabled catalog with `thread_read` before citing user accounts and lists out-of-catalog links separately as candidates. The MCP server remains usable through the four tools below. Its optional `browser_expansion_suggested` field is a coverage hint. Only the host can determine whether it has a browser or web search tool.
 
 ## Connect an MCP host
 

@@ -4,7 +4,7 @@ import { ResearchCache } from "./cache.js";
 import { catalog } from "./catalog.js";
 import { discoverThreads } from "./discovery.js";
 import { readThread } from "./reader.js";
-import { ForumResearchService } from "./research.js";
+import { ForumResearchService, type ResearchResult } from "./research.js";
 
 export const toolNames = ["forum_research", "forum_search", "thread_read", "forum_sources"] as const;
 export const serverVersion = "0.3.0";
@@ -26,13 +26,12 @@ function errorResult(error: unknown) {
   return { content: [{ type: "text" as const, text: message }], isError: true };
 }
 
-function addBrowserExpansionHint(value: any) {
-  const needsExpansion = ["coverage_limited", "no_relevant_evidence"].includes(value?.status)
-    && Array.isArray(value?.evidence) && value.evidence.length === 0;
+function addBrowserExpansionHint(value: ResearchResult) {
+  const needsExpansion = ["coverage_limited", "no_relevant_evidence"].includes(value.status)
+    && value.evidence.length === 0;
   if (!needsExpansion) return value;
   return {
     ...value,
-    browser_discovery_available: true,
     browser_expansion_suggested: true,
     browser_expansion_prompt: "Forum kapsamı yetersiz kaldı. Tarayıcı üzerinden genel internet araması yapmamı ister misin? Daha kapsamlı olabilir ancak daha yavaş çalışır.",
   };
@@ -61,7 +60,7 @@ export function createForumResearchServer(options: ServerOptions = {}): McpServe
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
   }, async (input) => {
     try {
-      return textResult(addBrowserExpansionHint(await research.search({ ...input, queryVariants: input.query_variants })));
+      return textResult(await research.search({ ...input, queryVariants: input.query_variants }));
     } catch (error) {
       return errorResult(error);
     }
